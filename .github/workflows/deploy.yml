@@ -1,0 +1,58 @@
+name: Generate and Deploy to Netlify
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.x'
+
+      - name: Generate landing pages
+        run: |
+          python3 build.py
+          test -d dist || { echo "ERROR: dist folder not generated"; exit 1; }
+          test -n "$(ls -A dist)" || { echo "ERROR: dist is empty"; exit 1; }
+
+      - name: Create or find Netlify site
+        id: site
+        env:
+          TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
+        run: |
+          SITES=$(curl -fsS \
+            -H "Authorization: Bearer $TOKEN" \
+            "https://api.netlify.com/api/v1/sites?per_page=100")
+          SITE_ID=$(echo "$SITES" | jq -r '.[] | select(.name=="airport-transfer-atlas") | .id' | head -n 1)
+
+          if [ -z "$SITE_ID" ]; then
+            SITE=$(curl -fsS -X POST \
+              -H "Authorization: Bearer $TOKEN" \
+              -H "Content-Type: application/json" \
+              -d '{"name":"airport-transfer-atlas"}' \
+              https://api.netlify.com/api/v1/sites)
+            SITE_ID=$(echo "$SITE" | jq -r '.id')
+          fi
+
+          test -n "$SITE_ID" && test "$SITE_ID" != "null"
+          echo "site_id=$SITE_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Deploy production
+        env:
+          TOKEN: ${{ secrets.NETLIFY_AUTH_TOKEN }}
+          SITE_ID: ${{ steps.site.outputs.site_id }}
+        run: |
+          npx --yes netlify-cli deploy \
+            --dir=dist \
+            --prod \
+            --auth="$TOKEN" \
+            --site="$SITE_ID"
